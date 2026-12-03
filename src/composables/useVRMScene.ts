@@ -12,6 +12,12 @@ import { loadVRMA } from './loadVRMA';
 import { usePersistentRef } from './usePersistentRef';
 import { AnimationController } from '@/animation/AnimationController';
 import type { AnimationLayer } from '@/types/messages';
+import type { Part } from '@/interaction/types';
+import {
+  buildInteractionTargets,
+  disposeInteractionTargets,
+  partFromHit,
+} from '@/interaction/skinning';
 
 /** loadAnimations 的输入条目：命名动画 + 类别 + 已取得的 VRMA 字节 */
 export interface AnimationFileInput {
@@ -210,6 +216,16 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
   let resizeObserver: ResizeObserver | null = null;
   let rafId = 0;
   let lastTime = performance.now();
+
+  // ---- 身体部位互动：SkinnedMesh 求交 + 三角形 part 查表 ----
+  // 加载时对每个 SkinnedMesh 预计算三角形 part（mesh.userData.triangleParts，
+  // 随 deepDispose 释放几何时一并丢弃）并构建 BVH（geometry.boundsTree，
+  // disposeInteractionTargets 显式释放），每次加载新模型重建
+  let interactionMeshes: THREE.SkinnedMesh[] = [];
+  const raycaster = new THREE.Raycaster();
+  // 加速求交：每个网格只取最近命中（BVH 路径下等价于全局最近命中）
+  raycaster.firstHitOnly = true;
+  const pointerNdc = new THREE.Vector2();
 
   // 表情驱动层（Soullink FaceEngine：情绪/眨眼/头部姿态/视线 + 口型闸门）
   const face = useFaceDriver();
@@ -473,7 +489,11 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
     resizeObserver.observe(canvas);
     handleResize();
 
-    // 轨道摄像机：左键拖拽改变角度、滚轮改变距离、中键拖拽平移
+    // 轨道摄像机：滚轮改变距离、中键拖拽平移。
+    // 左键/单指是否旋转由互动层按「按下位置是否命中角色」路由：
+    // 命中角色的左键按下被 useInteraction 拦截（互动手势），未命中才走到这里旋转；
+    // 右键旋转是兜底——想仔细转视角看身体某部位时右键永远转相机（OrbitControls
+    // 已监听 contextmenu 并 preventDefault，右键拖拽不会弹菜单）
     controls = new OrbitControls(camera, canvas);
     controls.target.set(0, 1.35, 0);
     controls.enableDamping = true;
@@ -482,14 +502,36 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
     controls.mouseButtons = {
       LEFT: THREE.MOUSE.ROTATE,
       MIDDLE: THREE.MOUSE.PAN,
-      RIGHT: THREE.MOUSE.PAN,
+      RIGHT: THREE.MOUSE.ROTATE,
     };
+
     controls.update();
 
     lastTime = performance.now();
     rafId = requestAnimationFrame(loop);
   }
 
+  /**
+   * 对角色 SkinnedMesh 做一次射线求交（pointerdown 时调用，每手势仅此一次）。
+   * three 的 SkinnedMesh.raycast 会把射线变换到蒙皮空间对当前姿态求交，
+   * 命中的就是用户当前看到的位置；hit.faceIndex 查预计算的三角形 part 表
+   * 直接得 part。未命中任何网格（背景 / 场景物件）返回 null。
+   * 只对收集到的 SkinnedMesh 数组求交，不新增代理几何、不需要专用 layer。
+   */
+  function pickPart(clientX: number, clientY: number): Part | null {
+    const canvas = canvasRef.value;
+    if (!canvas || interactionMeshes.length === 0) return null;
+    const rect = canvas.getBoundingClientRect();
+    pointerNdc.set(
+      ((clientX - rect.left) / rect.width) * 2 - 1,
+      -((clientY - rect.top) / rect.height) * 2 + 1,
+    );
+    raycaster.setFromCamera(pointerNdc, camera);
+    // firstHitOnly + BVH：每网格直接返回最近命中，intersectObjects 再按距离排序
+    const hit = raycaster.intersectObjects(interactionMeshes, false)[0];
+    if (!hit) return null;
+    return partFromHit(hit);
+  }
   function handleResize(): void {
     if (!renderer || !canvasRef.value) return;
     const w = canvasRef.value.clientWidth || window.innerWidth;
@@ -582,6 +624,10 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
     const exprMap = vrm.expressionManager?.expressionMap ?? {};
     const exprNames = Object.keys(exprMap).filter((n) => !UTIL_EXPRESSIONS.has(n));
 
+    // 身体部位互动：提取蒙皮数据并预计算三角形 part（一次）
+    // （骨架归属只依赖骨骼层级与 skinIndex 属性，与姿态无关）
+    buildInteractionTargetsFor(vrm);
+
     // 绑定表情驱动层：morph 收集 / AU 绑定解析 / lookAt 接管（含测试球目标）
     face.configure(vrm, gazeTestTarget ?? camera);
 
@@ -609,6 +655,19 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
 
     // 模型切换后重新绑定已保存的 VRMA 动画（恢复 idle 默认循环）
     setupAnimations();
+  }
+
+  /**
+   * 身体部位互动：收集角色 SkinnedMesh，按蒙皮权重（顶点主骨归属）为每个
+   * 三角形预计算 part（挂在 mesh.userData 上，随 deepDispose 释放几何时
+   * 一并丢弃），每次加载新模型重建。非蒙皮网格不参与求交。
+   */
+  function buildInteractionTargetsFor(vrm: VRM): void {
+    interactionMeshes = buildInteractionTargets(vrm);
+    // eslint-disable-next-line no-console
+    console.log(
+      `[Interaction] 蒙皮求交网格已就绪: ${interactionMeshes.length} 个`,
+    );
   }
 
   /**
@@ -819,6 +878,9 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
   function disposeCurrentVrm(): void {
     // 先解绑动画层，避免释放模型骨骼后 mixer 仍引用失效对象
     animator.unbind();
+    // 显式释放 BVH 索引并清掉三角形 part 引用；几何本体随 deepDispose 释放
+    disposeInteractionTargets(interactionMeshes);
+    interactionMeshes = [];
     if (currentVrmRoot) {
       scene.remove(currentVrmRoot);
       VRMUtils.deepDispose(currentVrmRoot);
@@ -912,6 +974,7 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
     setLipIsolation: face.setLipIsolation,
     setAudioLevel,
     animator,
+    pickPart,
   };
 }
 

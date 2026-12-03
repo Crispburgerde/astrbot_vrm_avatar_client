@@ -7,6 +7,8 @@ import ControlPanel from '@/components/ControlPanel.vue';
 import { useWebSocket } from '@/composables/useWebSocket';
 import { useVRMScene } from '@/composables/useVRMScene';
 import { usePerformance } from '@/composables/usePerformance';
+import { useInteraction } from '@/composables/useInteraction';
+import { spawnInteractionFeedback, startTouchRipple } from '@/interaction/feedback';
 import {
   bootstrapClientSettings,
   usePersistentRef,
@@ -84,6 +86,8 @@ const ws = useWebSocket({
       scene.setIdle(msg.name);
     } else if (isPerformance(msg)) {
       performance.enqueue(msg);
+      // 互动回复到达：解锁恢复可互动（角色的反应就是这次互动的回执）
+      interaction.unlock();
     }
   },
 });
@@ -107,6 +111,34 @@ async function resolveFileBuffer(payload: FilePayload): Promise<ArrayBuffer> {
   }
   throw new Error(`文件负载缺少 url/data: ${payload.filename}`);
 }
+
+// 身体部位互动层：左键/单指按下时按「是否命中角色」路由（命中→互动手势，
+// 未命中→放行给 OrbitControls 旋转；右键/中键永远走相机），模型未加载或
+// WS 未连接时命中角色则静默吞掉
+const interaction = useInteraction({
+  canvas: canvasRef,
+  pick: scene.pickPart,
+  canSend: () => scene.state.value.loaded && ws.status.value === 'connected',
+  send: ws.send,
+  // 按下命中角色即开始持续涟漪（与手势能否发出无关，锁定期间照播）；
+  // 滑动跟随、抬起结束由 useInteraction 内部驱动
+  onHitStart: (x, y) => startTouchRipple(x, y),
+  // 手势正式触发（WS 发送成功）即播醒目反馈特效（手势形态 + 通用冲击波），
+  // 填补角色反应的等待窗口；节流命中 / 未命中角色在 useInteraction 内部已被拦下
+  onInteract: (part, gesture, x, y, startX, startY) => {
+    spawnInteractionFeedback(gesture, part, x, y, startX, startY);
+  },
+});
+// 解锁恢复可互动的触发点（performance 回复到达的接线见上方 onMessage）：
+// 1. WS 重连成功：旧会话的回复不会再到达，直接放行
+watch(ws.status, (s) => {
+  if (s === 'connected') interaction.unlock();
+});
+// 2. 模型切换：旧模型的锁随旧会话作废
+watch(
+  () => scene.state.value.filename,
+  () => interaction.unlock(),
+);
 
 // 音量变化同步到表演层（持久化由 usePersistentRef 自动处理）
 watch(effectiveVolume, (v) => {

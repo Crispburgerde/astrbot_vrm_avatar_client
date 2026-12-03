@@ -1,5 +1,5 @@
 import { computed, onScopeDispose, ref, shallowRef } from 'vue';
-import type { ServerMessage } from '@/types/messages';
+import type { InteractionMessage, ServerMessage } from '@/types/messages';
 import {
   DEFAULT_FILE_PORT,
   DEFAULT_HOST,
@@ -140,6 +140,21 @@ export function useWebSocket(options: UseWebSocketOptions) {
   }
 
   /**
+   * 发送一条上行消息（当前仅 interaction）。仅在连接已建立（OPEN）时发送；
+   * 未连接 / 连接中 / 重连期间返回 false，调用方据此决定是否播放本地反馈。
+   */
+  function send(message: InteractionMessage): boolean {
+    const socket = ws.value;
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    try {
+      socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
    * 将服务端 FilePayload.url 的相对路径（如 /files/xxx.vrm）拼成
    * 文件下载服务的绝对 URL：http://{host}:{filePort}{path}
    */
@@ -163,6 +178,7 @@ export function useWebSocket(options: UseWebSocketOptions) {
     error,
     connect,
     disconnect,
+    send,
     setHost,
     setWsPort,
     setFilePort,

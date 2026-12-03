@@ -1,3 +1,5 @@
+import type { Gesture, Part } from '@/interaction/types';
+
 // 后端 WebSocket 协议消息类型定义
 // 与 server_reference/messages.py 的输出结构一一对应
 
@@ -8,6 +10,22 @@ export type ServerMessage =
   | UpdateAnimationsMessage
   | SetIdleMessage
   | PerformanceMessage;
+
+/**
+ * 身体部位互动（客户端 → 后端，上行）。
+ *
+ * 用户触摸 VRM 角色 → 客户端只上报（手势, 部位）元组；描述文本由后端按
+ * interaction.texts 配置表拼接后进入对话管线，前端不再持有任何文案。
+ *
+ * - gesture 必填：tap / stroke / pull，与后端 InteractionGesture 枚举对齐，
+ *   非法值整条消息被服务端拒绝
+ * - part 必填：只能是 Part 枚举之一，缺失或非法值整条消息被服务端拒绝
+ */
+export interface InteractionMessage {
+  type: 'interaction';
+  gesture: Gesture;
+  part: Part;
+}
 
 /**
  * 通用文件负载：大文件（VRM/背景/VRMA）用 url 引用（由文件下载服务经 HTTP 提供，
