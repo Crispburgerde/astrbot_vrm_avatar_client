@@ -18,6 +18,10 @@ import {
   disposeInteractionTargets,
   partFromHit,
 } from '@/interaction/skinning';
+import {
+  createPartPicker,
+  type PartPicker,
+} from '@/interaction/gpuPick';
 
 /** loadAnimations 的输入条目：命名动画 + 类别 + 已取得的 VRMA 字节 */
 export interface AnimationFileInput {
@@ -217,13 +221,18 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
   let rafId = 0;
   let lastTime = performance.now();
 
-  // ---- 身体部位互动：SkinnedMesh 求交 + 三角形 part 查表 ----
-  // 加载时对每个 SkinnedMesh 预计算三角形 part（mesh.userData.triangleParts，
-  // 随 deepDispose 释放几何时一并丢弃）并构建 BVH（geometry.boundsTree，
-  // disposeInteractionTargets 显式释放），每次加载新模型重建
+  // ---- 身体部位互动：GPU ID 拾取（主路径）+ 蒙皮网格回退 ----
+  // 加载时预计算三角形 part 表（skinning.ts），并构建 GPU 拾取器：
+  // pointerdown 时把主场景渲染进离屏缓冲（交互网格经 layers 过滤、
+  // 按部位编号顶点色着色），读指针像素得 part——蒙皮变形在 GPU 完成，
+  // 命中与所见姿势逐像素一致，任意模型（衣物/发型）都精确，单次 1~3ms。
+  // 拾取器构建失败才回退 SkinnedMesh 直接求交（r171 原生蒙皮 raycast
+  // 逐三角形暴力遍历，会卡几帧）。
   let interactionMeshes: THREE.SkinnedMesh[] = [];
+  let partPicker: PartPicker | null = null;
   const raycaster = new THREE.Raycaster();
-  // 加速求交：每个网格只取最近命中（BVH 路径下等价于全局最近命中）
+  // firstHitOnly 是 three-mesh-bvh 的私有约定，对回退路径的蒙皮原生
+  // raycast 不生效（蒙皮网格不走 acceleratedRaycast），仅静态 Mesh 受益
   raycaster.firstHitOnly = true;
   const pointerNdc = new THREE.Vector2();
 
@@ -512,11 +521,9 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
   }
 
   /**
-   * 对角色 SkinnedMesh 做一次射线求交（pointerdown 时调用，每手势仅此一次）。
-   * three 的 SkinnedMesh.raycast 会把射线变换到蒙皮空间对当前姿态求交，
-   * 命中的就是用户当前看到的位置；hit.faceIndex 查预计算的三角形 part 表
-   * 直接得 part。未命中任何网格（背景 / 场景物件）返回 null。
-   * 只对收集到的 SkinnedMesh 数组求交，不新增代理几何、不需要专用 layer。
+   * pointerdown 时求命中 part（每手势一次）。
+   * 主路径：GPU ID 拾取（主场景渲染进离屏缓冲读指针像素，精确且快）；
+   * 拾取器缺失（构建异常/无交互网格）时回退蒙皮网格射线求交。
    */
   function pickPart(clientX: number, clientY: number): Part | null {
     const canvas = canvasRef.value;
@@ -526,8 +533,11 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
       ((clientX - rect.left) / rect.width) * 2 - 1,
       -((clientY - rect.top) / rect.height) * 2 + 1,
     );
+    if (partPicker && renderer && scene) {
+      return partPicker.pick(renderer, scene, camera, pointerNdc);
+    }
+    // 回退：蒙皮网格直接求交（原生蒙皮 raycast，慢但正确）
     raycaster.setFromCamera(pointerNdc, camera);
-    // firstHitOnly + BVH：每网格直接返回最近命中，intersectObjects 再按距离排序
     const hit = raycaster.intersectObjects(interactionMeshes, false)[0];
     if (!hit) return null;
     return partFromHit(hit);
@@ -539,6 +549,9 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
     renderer.setSize(w, h, false);
     camera.aspect = w / h;
     camera.updateProjectionMatrix();
+    // GPU 拾取缓冲同步为 drawing buffer 尺寸（含像素比，
+    // NDC→像素映射与主渲染逐像素一致）
+    partPicker?.setSize(renderer.domElement.width, renderer.domElement.height);
   }
 
   function loop(): void {
@@ -660,13 +673,29 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
   /**
    * 身体部位互动：收集角色 SkinnedMesh，按蒙皮权重（顶点主骨归属）为每个
    * 三角形预计算 part（挂在 mesh.userData 上，随 deepDispose 释放几何时
-   * 一并丢弃），每次加载新模型重建。非蒙皮网格不参与求交。
+   * 一并丢弃），并构建 GPU 拾取场景，每次加载新模型重建。
+   * GPU 场景构建失败（WebGL 上下文异常等）时 partPicker 为 null，
+   * pickPart 自动走蒙皮网格回退路径。
    */
   function buildInteractionTargetsFor(vrm: VRM): void {
     interactionMeshes = buildInteractionTargets(vrm);
+    partPicker = null;
+    if (renderer && interactionMeshes.length > 0) {
+      try {
+        // 离屏缓冲用 drawing buffer 尺寸（含像素比）
+        partPicker = createPartPicker(
+          interactionMeshes,
+          renderer.domElement.width,
+          renderer.domElement.height,
+        );
+      } catch (e) {
+        console.warn('[Interaction] GPU 拾取器构建失败，回退射线求交:', e);
+      }
+    }
     // eslint-disable-next-line no-console
     console.log(
-      `[Interaction] 蒙皮求交网格已就绪: ${interactionMeshes.length} 个`,
+      `[Interaction] 求交目标已就绪: 蒙皮网格 ${interactionMeshes.length} 个, ` +
+      `GPU 拾取: ${partPicker ? 'ON' : 'OFF (射线回退)'}`,
     );
   }
 
@@ -881,6 +910,10 @@ export function useVRMScene(canvasRef: Ref<HTMLCanvasElement | null>) {
     // 显式释放 BVH 索引并清掉三角形 part 引用；几何本体随 deepDispose 释放
     disposeInteractionTargets(interactionMeshes);
     interactionMeshes = [];
+    // GPU 拾取器：释放离屏缓冲/材质并关掉交互网格的拾取 layer
+    // （几何 color 属性每次 pick 后已还原，无残留）
+    partPicker?.dispose();
+    partPicker = null;
     if (currentVrmRoot) {
       scene.remove(currentVrmRoot);
       VRMUtils.deepDispose(currentVrmRoot);
