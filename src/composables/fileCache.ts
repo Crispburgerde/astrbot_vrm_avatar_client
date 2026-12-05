@@ -65,7 +65,7 @@ async function idbGet(url: string): Promise<CacheEntry | null> {
       req.onerror = () => reject(req.error);
     });
   } catch (e) {
-    warn('IndexedDB 读取失败:', e);
+    warn('IndexedDB 读取失败:', url, e);
     return null;
   }
 }
@@ -80,7 +80,7 @@ async function idbPut(url: string, entry: CacheEntry): Promise<void> {
       tx.onerror = () => reject(tx.error);
     });
   } catch (e) {
-    warn('IndexedDB 写入失败:', e); // 不阻断加载
+    warn('IndexedDB 写入失败:', url, e); // 不阻断加载
   }
 }
 
@@ -113,7 +113,7 @@ async function cacheRead(url: string): Promise<CacheEntry | null> {
         buffer: await cached.arrayBuffer(),
       };
     } catch (e) {
-      warn('Cache Storage 读取失败:', e);
+      warn('Cache Storage 读取失败:', url, e);
       return null;
     }
   }
@@ -131,7 +131,7 @@ async function cacheWrite(
       await cache.put(url, new Response(buffer, { headers: resp.headers }));
       return;
     } catch (e) {
-      warn('Cache Storage 写入失败（配额？）:', e);
+      warn('Cache Storage 写入失败（配额？）:', url, e);
     }
   }
   if (hasIdb) {
@@ -160,7 +160,7 @@ export async function fetchBinaryWithCache(url: string): Promise<ArrayBuffer> {
 
   const cached = await cacheRead(url);
   log(
-    `后端=${hasCaches ? 'CacheStorage' : 'IndexedDB'} 缓存条目=${cached ? '有' : '无'}`,
+    `缓存后端=${hasCaches ? 'CacheStorage' : 'IndexedDB'} 缓存条目=${cached ? '有' : '无'}: ${url}`,
     `etag=${cached?.etag ?? '-'} lastModified=${cached?.lastModified ?? '-'}`,
   );
 

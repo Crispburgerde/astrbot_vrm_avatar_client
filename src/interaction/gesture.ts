@@ -8,8 +8,10 @@ export const GESTURE_THRESHOLDS = {
   tapMaxMovePx: 8,
   /** 抚摸：按住最短时长（ms） */
   strokeMinMs: 800,
-  /** 抚摸允许的最大滑动速度（px/s）：超过则视为拖动 */
-  strokeMaxSpeedPxPerSec: 600,
+  /** 抚摸允许的最大平均滑动速度（px/s）：超过则视为拖动 */
+  strokeMaxSpeedPxPerSec: 280,
+  /** 抚摸允许的最大拖离距离（px）：起终点位移超过该值，无论多慢一律判拉拽 */
+  strokeMaxDisplacementPx: 120,
   /** 拉拽：位移超过该阈值（px）即判为拉拽 */
   pullMinMovePx: 24,
 } as const;
@@ -28,10 +30,12 @@ export interface GestureSample {
  * 三种基础手势分类：tap / stroke / pull。
  *
  * - tap：时长 < tapMaxMs 且位移小
- * - stroke：按住 ≥ strokeMinMs 且缓慢滑动（平均速度低于上限）
- * - pull：按住并拖动超过位移阈值（其余情况：按住较久且拖得快的也归为 pull）
+ * - pull：起终点位移超过 strokeMaxDisplacementPx（拖得再慢也是拉拽），
+ *   或位移超过 pullMinMovePx 且滑动较快
+ * - stroke：按住 ≥ strokeMinMs 且在小范围内缓慢滑动（速度与拖离距离都低于上限）
  *
- * 阈值边界上的归属：先判 tap，再判 stroke，最后兜底 pull——
+ * 阈值边界上的归属：先判 tap，再判 pull 的「长距离」分支，然后判 stroke，
+ * 最后兜底 pull——误判容忍方向是宁可多判拉拽、不可把拖拽误判成抚摸：
  * 「按住很久但几乎没动」不满足 stroke 的滑动条件，也不是 tap，按 pull
  * 发出"拉了拉"在措辞上并不贴切，返回 null 让调用方丢弃更稳妥。
  */
@@ -47,12 +51,17 @@ export function classifyGesture(sample: GestureSample): Gesture | null {
   const avgSpeed =
     sample.durationMs > 0 ? sample.pathLengthPx / (sample.durationMs / 1000) : Infinity;
 
-  // 2. 抚摸：按住够久 + 滑动中 + 速度慢
+  // 2. 拉拽（长距离分支）：拖离距离够远，无论多慢都是拉拽，优先于抚摸
+  if (sample.displacementPx >= t.strokeMaxDisplacementPx) {
+    return 'pull';
+  }
+
+  // 3. 抚摸：按住够久 + 小范围内缓慢滑动
   if (sample.durationMs >= t.strokeMinMs && sample.pathLengthPx > 0 && avgSpeed <= t.strokeMaxSpeedPxPerSec) {
     return 'stroke';
   }
 
-  // 3. 拉拽：拖动超过位移阈值
+  // 4. 拉拽（兜底）：拖动超过位移阈值（含按住久但拖得快的情况）
   if (moved) {
     return 'pull';
   }

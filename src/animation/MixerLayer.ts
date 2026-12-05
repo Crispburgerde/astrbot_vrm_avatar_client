@@ -162,6 +162,10 @@ export class MixerLayer {
     this.unbind();
     this.vrm = vrm;
     this.root = root;
+    // clip 的骨骼/表情轨道名与 hips 缩放都是按具体模型实例生成的，
+    // 换模型后必须重建；不清缓存会让新 mixer 拿旧 clip，轨道名解析
+    // 全部落空，角色停在 T-pose（同路径覆盖更新模型的场景）。
+    this.clipCache.clear();
   }
 
   /** 解绑模型：停掉并释放 mixer（模型即将被卸载/替换） */
