@@ -9,7 +9,8 @@ export type ServerMessage =
   | UpdateBackgroundMessage
   | UpdateAnimationsMessage
   | SetIdleMessage
-  | PerformanceMessage;
+  | PerformanceMessage
+  | InteractionRejectedMessage;
 
 /**
  * 身体部位互动（客户端 → 后端，上行）。
@@ -25,6 +26,21 @@ export interface InteractionMessage {
   type: 'interaction';
   gesture: Gesture;
   part: Part;
+}
+
+/**
+ * 互动拒绝（服务端 → 客户端，下行，**广播**）。
+ *
+ * 服务端拒绝一条互动上报时向所有客户端广播（与被拒互动的发起者无关）：
+ * - reason='disabled'：服务端 interaction.enabled 总开关关闭
+ * - reason='invalid'：互动事件未通过服务端校验（如 gesture/part 非法）
+ * - client_id 可选：被拒互动发起者的标识回显；客户端不依赖它——
+ *   收到即幂等释放自身的在途互动等待（见 useInteraction 等待锁）
+ */
+export interface InteractionRejectedMessage {
+  type: 'interaction_rejected';
+  reason: 'disabled' | 'invalid';
+  client_id?: string;
 }
 
 /**
@@ -135,4 +151,7 @@ export function isSetIdle(m: unknown): m is SetIdleMessage {
 }
 export function isPerformance(m: unknown): m is PerformanceMessage {
   return (m as { type?: string })?.type === 'performance';
+}
+export function isInteractionRejected(m: unknown): m is InteractionRejectedMessage {
+  return (m as { type?: string })?.type === 'interaction_rejected';
 }

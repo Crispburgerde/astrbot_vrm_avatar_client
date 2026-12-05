@@ -46,6 +46,8 @@ const props = defineProps<{
   lipIsolation: boolean;
   /** 头部朝向镜头开关（true = 头部自动转向摄像机，最多约 45°） */
   headTracking: boolean;
+  /** 身体互动开关（true = 允许上行互动上报；关闭 = 不发送） */
+  interactionEnabled: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -76,6 +78,7 @@ const emit = defineEmits<{
   'update:bodySwayHeadAmplitude': [value: number];
   'update:lipIsolation': [value: boolean];
   'update:headTracking': [value: boolean];
+  'update:interactionEnabled': [value: boolean];
 }>();
 
 const localHost = ref(props.host);
@@ -209,6 +212,10 @@ function onLipIsolation(): void {
 
 function onHeadTracking(): void {
   emit('update:headTracking', !props.headTracking);
+}
+
+function onInteractionEnabled(): void {
+  emit('update:interactionEnabled', !props.interactionEnabled);
 }
 
 function close(): void {
@@ -554,6 +561,26 @@ const VAD_ROWS = [
             @input="onBodySwayHead"
           />
         </label>
+        <!-- 身体互动开关 -->
+        <div class="switch-row">
+          <div class="switch-row__text">
+            <span class="switch-row__label">身体互动</span>
+            <span class="switch-row__hint">
+              本端开关：关闭后触摸角色不再上报后端；服务端总开关（interaction.enabled）
+              关闭时上报会被拒绝并提示「互动已关闭」
+            </span>
+          </div>
+          <button
+            class="switch"
+            :class="{ 'switch--on': interactionEnabled }"
+            role="switch"
+            :aria-checked="interactionEnabled"
+            :aria-label="interactionEnabled ? '关闭身体互动' : '开启身体互动'"
+            @click="onInteractionEnabled"
+          >
+            <span class="switch__knob" />
+          </button>
+        </div>
         <!-- 头部朝向镜头开关 -->
         <div class="switch-row">
           <div class="switch-row__text">

@@ -16,6 +16,7 @@ import {
 import { fetchBinaryWithCache, clearFileCache } from '@/composables/fileCache';
 import { formatToMime } from '@/lib/utils';
 import {
+  isInteractionRejected,
   isPerformance,
   isSetIdle,
   isUpdateAnimations,
@@ -27,6 +28,7 @@ import {
 
 const VOLUME_KEY = 'vrm.avatar.volume';
 const MUTED_KEY = 'vrm.avatar.muted';
+const INTERACTION_ENABLED_KEY = 'vrm.avatar.interactionEnabled';
 
 const canvasRef = ref<HTMLCanvasElement | null>(null);
 const stageRef = ref<InstanceType<typeof StageCanvas> | null>(null);
@@ -37,6 +39,23 @@ const panelOpen = ref(false);
 // 音量（持久化）
 const volume = usePersistentRef<number>(VOLUME_KEY, 0.8);
 const muted = usePersistentRef<boolean>(MUTED_KEY, false);
+
+// 身体互动开关（持久化，走 HTTP 设置写回通道）：关闭时根本不上行
+// interaction 消息（与后端 interaction.enabled 总开关相互独立）
+const interactionEnabled = usePersistentRef<boolean>(INTERACTION_ENABLED_KEY, true);
+
+// 短时提示（如互动被服务端拒绝）：显示数秒后自动消失
+const toast = ref('');
+let toastTimer: number | null = null;
+const TOAST_DURATION_MS = 2500;
+function showToast(text: string): void {
+  toast.value = text;
+  if (toastTimer !== null) window.clearTimeout(toastTimer);
+  toastTimer = window.setTimeout(() => {
+    toast.value = '';
+    toastTimer = null;
+  }, TOAST_DURATION_MS);
+}
 
 // 口型隔离开关（调试用，不持久化——避免忘记关闭导致嘴部情绪长期缺失）
 const lipIsolation = ref(false);
@@ -88,6 +107,11 @@ const ws = useWebSocket({
       performance.enqueue(msg);
       // 互动回复到达：解锁恢复可互动（角色的反应就是这次互动的回执）
       interaction.unlock();
+    } else if (isInteractionRejected(msg)) {
+      // 互动被服务端拒绝（广播）：解锁是幂等操作，直接执行。
+      // 不区分拒绝是否由本端互动引起（所有客户端等价对待），一律提示
+      showToast(msg.reason === 'disabled' ? '互动已关闭' : '互动事件无效');
+      interaction.unlock();
     }
   },
 });
@@ -118,7 +142,10 @@ async function resolveFileBuffer(payload: FilePayload): Promise<ArrayBuffer> {
 const interaction = useInteraction({
   canvas: canvasRef,
   pick: scene.pickPart,
-  canSend: () => scene.state.value.loaded && ws.status.value === 'connected',
+  canSend: () =>
+    scene.state.value.loaded &&
+    ws.status.value === 'connected' &&
+    interactionEnabled.value,
   send: ws.send,
   // 按下命中角色即开始持续涟漪（与手势能否发出无关，锁定期间照播）；
   // 滑动跟随、抬起结束由 useInteraction 内部驱动
@@ -129,7 +156,8 @@ const interaction = useInteraction({
     spawnInteractionFeedback(gesture, part, x, y, startX, startY);
   },
 });
-// 解锁恢复可互动的触发点（performance 回复到达的接线见上方 onMessage）：
+// 解锁恢复可互动的触发点（performance 回复 / interaction_rejected 拒绝广播的
+// 接线见上方 onMessage）：
 // 1. WS 重连成功：旧会话的回复不会再到达，直接放行
 watch(ws.status, (s) => {
   if (s === 'connected') interaction.unlock();
@@ -205,6 +233,11 @@ function onClearCache(): void {
       :expression="performance.currentEmotion.value"
     />
 
+    <!-- 短时提示（互动被服务端拒绝等） -->
+    <Transition name="fade">
+      <div v-if="toast" class="home__toast">{{ toast }}</div>
+    </Transition>
+
     <ControlPanel
       v-model:open="panelOpen"
       :host="ws.host.value"
@@ -229,6 +262,7 @@ function onClearCache(): void {
       v-model:body-sway-head-amplitude="scene.bodySwayHeadAmplitude.value"
       v-model:lip-isolation="lipIsolation"
       v-model:head-tracking="scene.headTracking.value"
+      v-model:interaction-enabled="interactionEnabled"
       :status="ws.status.value"
       :scene-state="scene.state.value"
       :is-playing="performance.isPlaying.value"
@@ -258,6 +292,28 @@ function onClearCache(): void {
   top: 24px;
   z-index: 30;
 }
+
+/* 短时提示：屏幕下方居中的轻量文字条 */
+.home__toast {
+  position: absolute;
+  left: 50%;
+  bottom: 96px;
+  transform: translateX(-50%);
+  z-index: 30;
+  padding: 8px 18px;
+  font-size: 13px;
+  color: var(--text-strong);
+  background: var(--glass);
+  border: 1px solid var(--glass-border);
+  border-radius: 999px;
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  pointer-events: none;
+}
+.fade-enter-active,
+.fade-leave-active { transition: opacity 0.3s ease; }
+.fade-enter-from,
+.fade-leave-to { opacity: 0; }
 @media (max-width: 640px) {
   .home__status { left: 16px; top: 16px; }
 }

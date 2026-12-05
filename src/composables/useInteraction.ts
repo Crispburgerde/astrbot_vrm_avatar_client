@@ -66,8 +66,8 @@ interface ActiveGesture {
  * - 鼠标悬停不做任何判定或特效：不触发求交、不改变光标；
  *   所有判定一律在用户按下指针之后才进行
  * - 本地节流为「回复等待锁」：互动发出后全局锁定（不限 part），锁定期间
- *   不判手势、不发送；收到 performance 回复、锁定超 1 分钟（兜底）
- *   或 WS 重连成功后由调用方解锁
+ *   不判手势、不发送；收到 performance 回复、收到 interaction_rejected
+ *   拒绝广播、锁定超 1 分钟（兜底）或 WS 重连成功后由调用方解锁
  */
 export function useInteraction(options: UseInteractionOptions) {
   const { canvas, pick, canSend, send, onInteract, onHitStart } = options;
@@ -234,8 +234,9 @@ export function useInteraction(options: UseInteractionOptions) {
 
   return {
     /**
-     * 解锁恢复可互动。三个触发点由调用方接线：
+     * 解锁恢复可互动。四个触发点由调用方接线：
      * - 收到后端回复消息（performance 下行消息）
+     * - 收到互动拒绝广播（interaction_rejected 下行消息，幂等）
      * - WS 重连成功（status 变为 'connected'）
      * - 模型切换（旧锁随旧会话作废）
      * 锁定超时（1 分钟）在 isLocked 查询时惰性解锁，无需调用方处理。

@@ -41,8 +41,9 @@ InteractionPart = Literal[
 # composed server-side from the ``interaction.texts`` config table.
 InteractionGesture = Literal["tap", "stroke", "pull"]
 
-# Chinese part names substituted for the ``{part}`` placeholder in
-# fallback table rows. Keys mirror ``InteractionPart``.
+# Chinese part names substituted for the ``{part}`` placeholder in the
+# code-side default interaction templates (see ``_DEFAULT_INTERACTION_TEXT``
+# in main.py). Keys mirror ``InteractionPart``.
 PART_LABELS: dict[str, str] = {
     "hair": "头发",
     "face": "脸",
@@ -69,8 +70,10 @@ class InteractionMessage(BaseModel):
     the (``gesture``, ``part``) tuple. The backend composes the
     human-readable description (e.g. ``"用户摸了摸你的头"``) from the
     ``interaction.texts`` config table, so rewording interactions is a
-    backend config change, not a frontend rebuild. No ack is sent — the
-    reaction arrives as the regular ``performance`` broadcast. The client
+    backend config change, not a frontend rebuild. The normal reply is
+    the regular ``performance`` broadcast; a refusal is answered by an
+    ``InteractionRejectedMessage`` so the client does not wait out its
+    timeout. The client
     itself refrains from sending a new interaction until that broadcast
     (or a timeout/reconnect), so at most one interaction is in flight at
     a time.
@@ -78,16 +81,43 @@ class InteractionMessage(BaseModel):
     Args:
         gesture: The classified pointer gesture (tap / stroke / pull).
             Unknown values are rejected — the whole message is dropped.
-        part: Canonical body part that was hit; ``None`` when the client
-            cannot classify it (treated as ``"body"``). Unknown values
-            are rejected as well.
+        part: Canonical body part that was hit. Required: the client
+            aborts any gesture whose raycast hit no classified part, so
+            an interaction always carries one. Unknown values are
+            rejected as well.
         client_id: Optional stable client-generated id, reserved for
             future targeted replies (the reaction is broadcast for now).
     """
 
     type: Literal["interaction"] = "interaction"
     gesture: InteractionGesture
-    part: InteractionPart | None = None
+    part: InteractionPart
+    client_id: str | None = None
+
+
+class InteractionRejectedMessage(BaseModel):
+    """Server-to-client notice that an upstream interaction was refused.
+
+    Every server-side refusal that would otherwise leave the client
+    waiting for a performance broadcast that never comes (the
+    interaction switch off, invalid gesture/part, empty composed text)
+    sends this immediately, so the client can release its in-flight
+    interaction state without waiting for the ~60s fallback timeout.
+    The in-flight throttle itself never rejects: a client that is
+    already waiting knows it is waiting. Broadcast (not targeted) to
+    match how the ``performance`` reply travels.
+
+    Args:
+        reason: Why the interaction was refused. ``disabled`` = the
+            backend ``interaction.enabled`` switch is off;
+            ``invalid`` = gesture/part failed enum validation or the
+            composed description came out empty.
+        client_id: Echo of the refused interaction's optional client
+            id, when the payload carried one.
+    """
+
+    type: Literal["interaction_rejected"] = "interaction_rejected"
+    reason: Literal["disabled", "invalid"]
     client_id: str | None = None
 
 
